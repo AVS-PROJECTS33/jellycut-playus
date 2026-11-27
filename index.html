@@ -1,0 +1,402 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Piloto Automático AR</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        body { overscroll-behavior: none; touch-action: none; }
+        .glass-panel {
+            background: rgba(17, 24, 39, 0.85);
+            backdrop-filter: blur(12px);
+            -webkit-backdrop-filter: blur(12px);
+        }
+        .text-outline {
+            text-shadow: 
+                -1px -1px 0 #000,  1px -1px 0 #000,
+                -1px  1px 0 #000,  1px  1px 0 #000,
+                 0px  2px 4px rgba(0,0,0,0.8);
+        }
+        #ar-container {
+            position: relative;
+            width: 100%;
+            height: calc(100vh - 120px);
+            overflow: hidden;
+            background-color: #000;
+            border-radius: 1.5rem;
+            box-shadow: 0 0 30px rgba(0,0,0,0.8) inset;
+        }
+        canvas {
+            display: block; position: absolute; top: 0; left: 0;
+            width: 100%; height: 100%; z-index: 10;
+        }
+        .floating-label {
+            position: absolute; transform: translate(-50%, -50%);
+            z-index: 20; transition: top 0.1s ease-out, left 0.1s ease-out;
+            pointer-events: none;
+        }
+        /* El recuadro que le indica al usuario dónde enfocar */
+        #scanner-box {
+            position: absolute;
+            top: 25%; bottom: 25%; left: 10%; right: 10%;
+            border: 2px dashed rgba(255, 255, 255, 0.5);
+            border-radius: 1rem;
+            z-index: 15;
+            pointer-events: none;
+            box-shadow: 0 0 0 9999px rgba(0,0,0,0.4); /* Oscurece lo de fuera */
+            display: flex; justify-content: center; align-items: center;
+        }
+        #scanner-box::after {
+            content: 'ZONA DE ESCANEO';
+            position: absolute; top: -25px;
+            color: rgba(255,255,255,0.7); font-size: 12px; font-weight: bold; letter-spacing: 2px;
+        }
+    </style>
+</head>
+<body class="bg-gray-950 text-white min-h-screen font-sans flex flex-col overflow-hidden">
+
+    <header class="p-3 text-center z-30 glass-panel shadow-lg">
+        <h1 class="text-xl md:text-2xl font-black text-transparent bg-clip-text bg-gradient-to-r from-cyan-400 to-blue-500 leading-tight">
+            Piloto Automático AR
+        </h1>
+        <p class="text-[10px] text-gray-400 font-bold mt-1 uppercase tracking-wider">Detección de línea por IA</p>
+    </header>
+
+    <main class="flex-1 p-2 md:p-4 flex flex-col items-center justify-center relative w-full">
+        
+        <div id="ar-container" class="w-full max-w-md mx-auto ring-4 ring-cyan-900 shadow-[0_0_20px_rgba(6,182,212,0.3)]">
+            
+            <video id="video" playsinline autoplay class="hidden"></video>
+            <canvas id="canvas"></canvas>
+
+            <!-- Zona de escaneo visual (Corta las letras del juego) -->
+            <div id="scanner-box" class="hidden">
+                <span id="no-line-warning" class="text-white/50 text-sm font-bold text-center px-4 bg-black/50 rounded-lg py-2">
+                    Buscando línea blanca...
+                </span>
+            </div>
+
+            <!-- Etiquetas de porcentaje -->
+            <div id="label-a" class="floating-label hidden flex-col items-center">
+                <!-- REDUCIDO: text-2xl en lugar de text-5xl -->
+                <span class="text-2xl font-black text-white text-outline drop-shadow-md font-mono">--%</span>
+                <span class="text-[8px] uppercase font-bold text-white bg-black/50 px-1.5 py-0.5 rounded-full mt-0.5 tracking-widest backdrop-blur-sm">Lado A</span>
+            </div>
+            <div id="label-b" class="floating-label hidden flex-col items-center">
+                <!-- REDUCIDO: text-2xl en lugar de text-5xl -->
+                <span class="text-2xl font-black text-yellow-400 text-outline drop-shadow-md font-mono">--%</span>
+                <span class="text-[8px] uppercase font-bold text-yellow-400 bg-black/50 px-1.5 py-0.5 rounded-full mt-0.5 tracking-widest backdrop-blur-sm">Lado B</span>
+            </div>
+
+            <!-- Pantalla de inicio -->
+            <div id="message-overlay" class="absolute inset-0 flex flex-col items-center justify-center bg-gray-950/95 z-40 p-6 text-center backdrop-blur-md">
+                <div class="w-20 h-20 bg-cyan-500/20 rounded-full flex items-center justify-center mb-4 animate-pulse">
+                    <span class="text-4xl">🤖</span>
+                </div>
+                <h2 class="text-2xl font-black mb-2 text-white">Modo Automático</h2>
+                <p id="message-text" class="text-gray-400 text-sm mb-6 max-w-xs">Enfoca de manera que la figura verde y la línea blanca queden dentro del recuadro central. Ignoraremos las letras.</p>
+                <button id="start-btn" class="w-full max-w-[200px] bg-gradient-to-r from-cyan-500 to-blue-600 text-white font-bold py-4 px-8 rounded-2xl shadow-[0_0_15px_rgba(6,182,212,0.5)] active:scale-95 transition-transform text-lg">
+                    Empezar
+                </button>
+            </div>
+        </div>
+
+        <div class="w-full max-w-md mx-auto mt-4 grid grid-cols-2 gap-3 z-30">
+            <button id="freeze-btn" disabled class="bg-gray-800 disabled:opacity-50 hover:bg-gray-700 text-white font-bold py-3 px-4 rounded-xl flex items-center justify-center gap-2 border border-gray-700 transition-colors">
+                <span id="freeze-icon">⏸️</span>
+                <span id="freeze-text">Congelar</span>
+            </button>
+            <button id="flip-btn" disabled class="bg-gray-800 disabled:opacity-50 hover:bg-gray-700 text-white font-bold py-3 px-4 rounded-xl flex items-center justify-center gap-2 border border-gray-700 transition-colors">
+                <span>🔄</span> Girar
+            </button>
+        </div>
+
+    </main>
+
+    <script>
+        const video = document.getElementById('video');
+        const canvas = document.getElementById('canvas');
+        const ctx = canvas.getContext('2d', { willReadFrequently: true });
+        const container = document.getElementById('ar-container');
+        
+        const labelA = document.getElementById('label-a');
+        const labelB = document.getElementById('label-b');
+        const scannerBox = document.getElementById('scanner-box');
+        const noLineWarning = document.getElementById('no-line-warning');
+        
+        const startBtn = document.getElementById('start-btn');
+        const freezeBtn = document.getElementById('freeze-btn');
+        const flipBtn = document.getElementById('flip-btn');
+        const msgOverlay = document.getElementById('message-overlay');
+        const msgText = document.getElementById('message-text');
+
+        let stream = null;
+        let isPlaying = false;
+        let isFrozen = false;
+        let animationFrameId = null;
+        let currentFacingMode = 'environment';
+        
+        // Canvas oculto para procesar matemáticas rápidad a 60fps
+        const procCanvas = document.createElement('canvas');
+        const procCtx = procCanvas.getContext('2d', { willReadFrequently: true });
+        const PROC_WIDTH = 120; // Resolución pequeña = Rendimiento extremo en móviles
+        
+        async function initCamera() {
+            if (stream) stream.getTracks().forEach(track => track.stop());
+
+            try {
+                msgText.innerText = "Accediendo a la cámara...";
+                startBtn.classList.add('hidden');
+
+                stream = await navigator.mediaDevices.getUserMedia({
+                    video: { facingMode: currentFacingMode, width: { ideal: 1280 }, height: { ideal: 720 } }
+                });
+                
+                video.srcObject = stream;
+                
+                video.onloadedmetadata = () => {
+                    video.play();
+                    
+                    const rect = container.getBoundingClientRect();
+                    canvas.width = rect.width;
+                    canvas.height = rect.height;
+                    
+                    procCanvas.width = PROC_WIDTH;
+                    procCanvas.height = Math.floor(rect.height * (PROC_WIDTH / rect.width));
+
+                    isPlaying = true;
+                    isFrozen = false;
+                    msgOverlay.classList.add('hidden');
+                    scannerBox.classList.remove('hidden');
+                    
+                    labelA.classList.remove('hidden'); labelB.classList.remove('hidden');
+                    labelA.classList.add('flex'); labelB.classList.add('flex');
+                    
+                    freezeBtn.disabled = false; flipBtn.disabled = false;
+                    updateFreezeUI();
+                    
+                    if (animationFrameId) cancelAnimationFrame(animationFrameId);
+                    processFrame();
+                };
+            } catch (err) {
+                console.error(err);
+                msgText.innerText = "Error: " + err.message + " (Permite el acceso a la cámara).";
+                startBtn.classList.remove('hidden'); startBtn.innerText = "Reintentar";
+            }
+        }
+
+        startBtn.addEventListener('click', initCamera);
+        flipBtn.addEventListener('click', () => {
+            currentFacingMode = currentFacingMode === 'environment' ? 'user' : 'environment';
+            initCamera();
+        });
+
+        function calculateAndDraw() {
+            // 1. Dibujar frame (si no está congelado)
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            const vRatio = video.videoWidth / video.videoHeight;
+            const cRatio = canvas.width / canvas.height;
+            let drawWidth = canvas.width, drawHeight = canvas.height;
+            let drawX = 0, drawY = 0;
+
+            if (vRatio > cRatio) {
+                drawWidth = canvas.height * vRatio;
+                drawX = (canvas.width - drawWidth) / 2;
+            } else {
+                drawHeight = canvas.width / vRatio;
+                drawY = (canvas.height - drawHeight) / 2;
+            }
+
+            if (isPlaying && !isFrozen) {
+                ctx.drawImage(video, drawX, drawY, drawWidth, drawHeight);
+            }
+
+            // 2. Procesamiento Matemático en baja resolución
+            procCtx.drawImage(canvas, 0, 0, canvas.width, canvas.height, 0, 0, procCanvas.width, procCanvas.height);
+            const data = procCtx.getImageData(0, 0, procCanvas.width, procCanvas.height).data;
+            
+            // Delimitar zona de escaneo (Top 25% a Bottom 25%, Left 10% a Right 10%)
+            const startY = Math.floor(procCanvas.height * 0.25);
+            const endY = Math.floor(procCanvas.height * 0.75);
+            const startX = Math.floor(procCanvas.width * 0.10);
+            const endX = Math.floor(procCanvas.width * 0.90);
+
+            // Variables para Análisis de Componentes Principales (PCA) de la línea blanca
+            let wSumX = 0, wSumY = 0, wSumXX = 0, wSumYY = 0, wSumXY = 0, whiteCount = 0;
+            let detectedPoints = []; // Novedad: para feedback visual
+
+            for (let y = startY; y < endY; y++) {
+                for (let x = startX; x < endX; x++) {
+                    const i = (y * procCanvas.width + x) * 4;
+                    const r = data[i], g = data[i + 1], b = data[i + 2];
+
+                    // NUEVO ALGORITMO: Tolerante a líneas discontinuas y reflejos
+                    const maxC = Math.max(r, g, b);
+                    const minC = Math.min(r, g, b);
+                    const spread = maxC - minC;
+
+                    // Filtro más inteligente: Detecta blancos/grises incluso apagados
+                    // spread < 40 asegura que sea escala de grises.
+                    // !(g > r + 20) evita que el reflejo verde de la figura lo confunda.
+                    if (maxC > 150 && spread < 40 && !(g > r + 20)) {
+                        wSumX += x; wSumY += y;
+                        wSumXX += x * x; wSumYY += y * y;
+                        wSumXY += x * y;
+                        whiteCount++;
+                        detectedPoints.push({x, y});
+                    }
+                }
+            }
+
+            const scaleX = canvas.width / procCanvas.width;
+            const scaleY = canvas.height / procCanvas.height;
+
+            // Novedad: Dibujar puntitos rojos sobre lo que la IA detecta como "línea"
+            // Esto te ayuda a saber si hay un reflejo estorbando
+            ctx.fillStyle = 'rgba(255, 0, 0, 0.6)';
+            for (let i = 0; i < detectedPoints.length; i++) {
+                ctx.fillRect(detectedPoints[i].x * scaleX, detectedPoints[i].y * scaleY, 4, 4);
+            }
+
+            if (whiteCount > 8) { // Umbral bajado drásticamente por ser discontinua
+                noLineWarning.style.opacity = '0'; // Ocultar aviso
+
+                // Calcular centroide de la línea blanca
+                const cx = wSumX / whiteCount;
+                const cy = wSumY / whiteCount;
+
+                // Matriz de covarianza para hallar la inclinación (eigenvector)
+                const Ixx = wSumXX - whiteCount * cx * cx;
+                const Iyy = wSumYY - whiteCount * cy * cy;
+                const Ixy = wSumXY - whiteCount * cx * cy;
+
+                // Ángulo de la línea
+                const theta = 0.5 * Math.atan2(2 * Ixy, Ixx - Iyy);
+                
+                // Vector normal (perpendicular) a la línea encontrada
+                const nx = -Math.sin(theta);
+                const ny = Math.cos(theta);
+
+                // Variables para la masa verde
+                let count1 = 0, count2 = 0;
+                let sumX1 = 0, sumY1 = 0, sumX2 = 0, sumY2 = 0;
+
+                for (let y = startY; y < endY; y++) {
+                    for (let x = startX; x < endX; x++) {
+                        const i = (y * procCanvas.width + x) * 4;
+                        const r = data[i], g = data[i + 1], b = data[i + 2];
+
+                        // Detección de masa verde
+                        if (g > r + 20 && g > b + 10) {
+                            // ¿A qué lado de la línea blanca virtual está el píxel?
+                            const side = nx * (x - cx) + ny * (y - cy);
+                            
+                            if (side > 0) {
+                                count1++;
+                                sumX1 += x; sumY1 += y;
+                            } else {
+                                count2++;
+                                sumX2 += x; sumY2 += y;
+                            }
+                        }
+                    }
+                }
+
+                // Mostrar porcentajes
+                const totalGreen = count1 + count2;
+                if (totalGreen > 50) {
+                    labelA.querySelector('span:first-child').innerText = ((count1 / totalGreen) * 100).toFixed(1) + '%';
+                    labelB.querySelector('span:first-child').innerText = ((count2 / totalGreen) * 100).toFixed(1) + '%';
+
+                    if (count1 > 10) {
+                        labelA.style.left = `${(sumX1 / count1) * scaleX}px`;
+                        labelA.style.top = `${(sumY1 / count1) * scaleY}px`;
+                        labelA.style.opacity = '1';
+                    }
+                    if (count2 > 10) {
+                        labelB.style.left = `${(sumX2 / count2) * scaleX}px`;
+                        labelB.style.top = `${(sumY2 / count2) * scaleY}px`;
+                        labelB.style.opacity = '1';
+                    }
+                } else {
+                    labelA.style.opacity = '0'; labelB.style.opacity = '0';
+                }
+
+                // Dibujar el "Láser" de confirmación sobre la línea detectada
+                ctx.beginPath();
+                // Extendemos la línea infinita desde el centro (cx, cy)
+                const lineDirX = Math.cos(theta);
+                const lineDirY = Math.sin(theta);
+                
+                const p1x = cx - lineDirX * 1000;
+                const p1y = cy - lineDirY * 1000;
+                const p2x = cx + lineDirX * 1000;
+                const p2y = cy + lineDirY * 1000;
+
+                ctx.moveTo(p1x * scaleX, p1y * scaleY);
+                ctx.lineTo(p2x * scaleX, p2y * scaleY);
+                
+                ctx.lineWidth = 3;
+                ctx.strokeStyle = '#06b6d4'; // Cyan brillante
+                ctx.shadowColor = '#22d3ee';
+                ctx.shadowBlur = 10;
+                ctx.stroke();
+                ctx.shadowBlur = 0; // Reset
+
+            } else {
+                // No se detecta línea blanca clara
+                noLineWarning.style.opacity = '1';
+                labelA.style.opacity = '0';
+                labelB.style.opacity = '0';
+            }
+        }
+
+        function processFrame() {
+            if (!isPlaying) return;
+            calculateAndDraw();
+            if (!isFrozen) {
+                animationFrameId = requestAnimationFrame(processFrame);
+            }
+        }
+
+        function updateFreezeUI() {
+            if (isFrozen) {
+                document.getElementById('freeze-icon').innerText = "▶️";
+                document.getElementById('freeze-text').innerText = "Reanudar";
+                freezeBtn.classList.replace('bg-gray-800', 'bg-cyan-600');
+                freezeBtn.classList.replace('border-gray-700', 'border-cyan-500');
+            } else {
+                document.getElementById('freeze-icon').innerText = "⏸️";
+                document.getElementById('freeze-text').innerText = "Congelar";
+                freezeBtn.classList.replace('bg-cyan-600', 'bg-gray-800');
+                freezeBtn.classList.replace('border-cyan-500', 'border-gray-700');
+            }
+        }
+
+        freezeBtn.addEventListener('click', () => {
+            if (!isPlaying) return;
+            isFrozen = !isFrozen;
+            updateFreezeUI();
+            
+            if (isFrozen) {
+                video.pause();
+                // Dibujar una última vez para asegurar cálculos fijos
+                calculateAndDraw();
+            } else {
+                video.play();
+                processFrame();
+            }
+        });
+        
+        window.addEventListener('resize', () => {
+            if (isPlaying && container) {
+                const rect = container.getBoundingClientRect();
+                canvas.width = rect.width;
+                canvas.height = rect.height;
+                if(isFrozen) calculateAndDraw();
+            }
+        });
+    </script>
+</body>
+</html>
